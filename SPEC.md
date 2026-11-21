@@ -7,8 +7,10 @@ dress", with true backwards compatibility: real node, real MDS, real dapps, unmo
 - Store name: **MinimaClassic Desktop** · App/product name: `minimaDesk` · appId `com.eurobuddha.minimadesk`
 - Repo: `desktop/minimaDesk` · remote `github.com/eurobuddha/minimaDesk` · catalog rows in
   `desktop/minima-core-apks/apks.json` (`com.eurobuddha.minimaclassic.mac|win|linux`, category Desktop)
-- Runtime: Electron 33 (Chromium 130) + a jlinked Temurin 21 JRE per platform; node = the official
-  `minima-global/Minima` classic jar (gitignored; `scripts/fetch-jar.sh` verifies MDS + Maxima)
+- Runtime: Electron 33 (Chromium 130) + a jlinked Temurin 21 JRE per platform; node = the classic
+  Minima 1.0.49.4 jar, fork-built with the 21 Nov 2026 security fixes (eurobuddha/Minima release asset pinned by
+  version + sha256 in package.json `minimaJar` / `minimaJarSha256`; gitignored; `scripts/fetch-jar.sh` verifies the
+  pin, MDS and Maxima)
 - Renderer: React 18 + Vite 5 + Tailwind 3, built to `renderer/dist`, loaded over `file://`
 - Ports: base **20001** (P2P + Maxima), MDS base+2, RPC base+4 — coexists with 9001 / 11001 / 12001 / 16001 nodes
 - Versioning: **patch bump on every code change** (0.7.0 → 0.7.1 → …); one change = one version = one
@@ -137,6 +139,6 @@ Electron main (main/*.js)  ──IPC (preload: window.minima)──▶  renderer
 
 ## 6. Explicitly out of scope
 
-- Modifying the node jar (always the official classic build), or the MiniDapps themselves.
+- Modifying the node jar here (it is built in eurobuddha/Minima and pinned), or the MiniDapps themselves.
 - A light/stripped node (the old `minimacore-desktop` approach) — this app runs the full node.
 - Running a Maxima relay server inside the app (the relays are the ops fleet).

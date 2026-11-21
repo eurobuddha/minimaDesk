@@ -7,7 +7,8 @@ real dapps). Since 0.7.15 the node is the **Parlons Node** by default
 (`resources/parlons-node.jar`, gitignored; `npm run fetch:parlons`, version pinned in
 `package.json` `parlonsNode`): MDS served by the node itself (fork re-import, loopback
 only) + the Parlons account in the Parlons tab + a Maxima relay when contributing. The
-**classic** official jar (`resources/minima.jar`, MDS + classic Maxima) stays as the
+**classic** jar (`resources/minima.jar`, MDS + classic Maxima; since 0.7.97 the fork-built Minima 1.0.49.4-euro4,
+pinned in `package.json` `minimaJar` / `minimaJarSha256`) stays as the
 second kind (Settings → minimaDesk). Template for every Parlons-side decision:
 `desktop/minimacore-desktop` (do not redesign what it settled; port it).
 

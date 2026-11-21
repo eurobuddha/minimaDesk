@@ -64,7 +64,7 @@ jobs:
             --output resources/jre
           ls resources/jre/bin
 
-      - name: Fetch the full classic minima.jar (MDS + Maxima)
+      - name: Fetch the classic minima.jar (fork-built, pinned by sha256 in package.json; MDS + Maxima)
         shell: bash
         run: ./scripts/fetch-jar.sh
 
@@ -83,6 +83,10 @@ jobs:
 
       - name: Install deps
         run: npm ci
+
+      - name: Test the classic jar pin
+        shell: bash
+        run: npm run test:jar-pin
 
       - name: Verify RPC bridges
         run: npm run test:rpc

@@ -13,8 +13,8 @@ Since 0.7.15 the node is the **Parlons Node** by default (`parlons-node.jar` fro
 full Minima node with the MiniDapp System served by the node itself (loopback only, the MiniHUB and any
 `.mds.zip` exactly as before), plus **your Parlons account** — private chat, calls and payments under this
 node's seed, phones and computers paired to it — in its own **Parlons tab**, and a Maxima relay for others
-when you contribute (one public port). The **classic** official `minima.jar` (MDS + classic Maxima) stays
-as the second kind. An install from before 0.7.15 keeps the classic jar until it switches.
+when you contribute (one public port). The **classic** `minima.jar` (MDS + classic Maxima; since 0.7.97 the
+fork-built Minima 1.0.49.4-euro4 with the 21 Nov 2026 security fixes, pinned by sha256) stays as the second kind. An install from before 0.7.15 keeps the classic jar until it switches.
 
 **Two kinds = two nodes.** The classic node lives in `<data>/1.0`, the Parlons Node in `<data>/1.1`; they
 cannot share a folder (their H2 database formats are mutually unreadable). Switching in Settings → minimaDesk
