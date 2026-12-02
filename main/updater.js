@@ -16,7 +16,10 @@
  * http. Without that origin rule an https feed, or any https hop of it, could 302 the AUTOMATIC background check to
  * http://127.0.0.1:<a local node's RPC port>/<command> — a GET the node would run, with no user action. minimaDesk
  * runs a node on this machine. The sha256 is MANDATORY, the file must be THIS app's installer, and every body is
- * capped (feed 1 MB; download the feed's size, 1 GB if absent) — the transfer is aborted when the cap is passed.
+ * capped (feed 1 MB; download the feed's size, never over 1 GB) — the transfer is aborted when the cap is passed.
+ * 0.7.100: download() uses the loopback origin the CHECK saw (status.feedLoopback), never the config read again; with
+ * a non-loopback feed the file must be one of this repo's GitHub release assets; a newer row that is held back says
+ * why in status.note (Settings shows it).
  */
 const { app, shell } = require("electron");
 const https = require("https");
@@ -33,8 +36,10 @@ const DOWNLOAD_MAX_BYTES = 1024 * 1024 * 1024;
 // This app's release asset names: minimaDesk-<ver>-arm64-notarized.dmg, minimaDesk-<ver>.AppImage,
 // minimaDesk.Setup.<ver>.exe (GitHub turns the NSIS name's spaces into dots).
 const OWN_INSTALLER = /^minimaDesk(-|\.Setup\.)/;
+// With a non-loopback feed the installer comes from this repo's releases and nowhere else.
+const RELEASES = "https://github.com/eurobuddha/minimaDesk/releases/download/";
 
-let status = { checkedAt: 0, available: false, version: "", notes: "", date: "", file: "", sha256: "", size: 0, error: "", downloaded: "" };
+let status = { checkedAt: 0, feedLoopback: false, note: "", available: false, version: "", notes: "", date: "", file: "", sha256: "", size: 0, error: "", downloaded: "" };
 let timer = null;
 
 function feedUrl() { const c = config.load(); return (c.updateFeed && String(c.updateFeed).trim()) || DEFAULT_FEED; }
@@ -54,7 +59,8 @@ function cmpVersion(a, b) {
 function isLoopbackHttp(u) { return u.protocol === "http:" && (u.hostname === "127.0.0.1" || u.hostname === "localhost"); }
 /** https always; plain http ONLY to loopback, and only when the chain STARTED at a loopback feed. */
 function schemeOk(u, loopbackOrigin) { return u.protocol === "https:" || (!!loopbackOrigin && isLoopbackHttp(u)); }
-function feedIsLoopback() { try { return isLoopbackHttp(new URL(feedUrl())); } catch (e) { return false; } }
+/** Where the installer may come from: a loopback feed may name https or loopback http; any other feed only RELEASES. */
+function fileAllowed(u, loopbackOrigin) { return loopbackOrigin ? schemeOk(u, true) : u.href.startsWith(RELEASES); }
 
 function get(url, { timeout = 20000, maxRedirects = 5, loopbackOrigin, maxBytes = 0 } = {}) {
   return new Promise((resolve, reject) => {
@@ -99,18 +105,23 @@ async function check() {
     const p = (body.platforms || {})[platformKey()] || {};
     const newer = cmpVersion(body.version, app.getVersion()) > 0;
     // Every condition the download enforces is enforced HERE too: an update download() would refuse is not an
-    // available update, and must not light the Update pill.
-    const hashed = /^[0-9a-f]{64}$/.test(String(p.sha256 || "").toLowerCase());
+    // available update, and must not light the Update pill. A newer row that is held back says why (status.note).
+    const sha256 = String(p.sha256 || "").toLowerCase(), size = Number(p.size || 0);
     let fileUrl = null;
     try { fileUrl = p.file ? new URL(String(p.file)) : null; } catch (e) { fileUrl = null; }
     const own = !!fileUrl && OWN_INSTALLER.test(path.basename(fileUrl.pathname));
-    if (p.file && !own) {   // cleared, not kept: a stale "available" from an earlier read must not survive this
-      status = Object.assign({}, status, { checkedAt: Date.now(), available: false, file: "", sha256: "", size: 0, error: "the update feed names another app's installer: " + String(p.file) });
-      return status;
-    }
-    const fileOk = !!fileUrl && schemeOk(fileUrl, loopbackOrigin);
-    status = { checkedAt: Date.now(), available: newer && hashed && own && fileOk, version: String(body.version || ""), notes: String(body.notes || ""), date: String(body.date || ""),
-               file: String(p.file || ""), sha256: String(p.sha256 || "").toLowerCase(), size: Number(p.size || 0), error: "", downloaded: status.downloaded && status.version === body.version ? status.downloaded : "" };
+    const held = [];
+    if (!fileUrl) held.push(p.file ? "its file URL is not valid" : "it lists no file for " + platformKey());
+    else if (!own) held.push("its file is not a minimaDesk installer: " + String(p.file));
+    else if (!fileAllowed(fileUrl, loopbackOrigin)) held.push("its file is not a minimaDesk GitHub release asset: " + String(p.file));
+    if (!/^[0-9a-f]{64}$/.test(sha256)) held.push("it carries no sha256");
+    if (size > DOWNLOAD_MAX_BYTES) held.push("its size is over 1 GB");
+    // A file that is not this app's installer is cleared, not kept, so nothing downstream can reach it.
+    status = { checkedAt: Date.now(), feedLoopback: own && loopbackOrigin, available: newer && held.length === 0,
+               note: newer && held.length ? "minimaDesk " + String(body.version) + " is published but not offered: " + held.join("; ") + "." : "",
+               version: String(body.version || ""), notes: String(body.notes || ""), date: String(body.date || ""),
+               file: own ? String(p.file) : "", sha256: own ? sha256 : "", size: own ? size : 0, error: "",
+               downloaded: status.downloaded && status.version === body.version ? status.downloaded : "" };
   } catch (e) {
     status = Object.assign({}, status, { checkedAt: Date.now(), error: (e && e.message) || String(e) });
   }
@@ -121,11 +132,11 @@ async function check() {
 async function download() {
   if (!status.available || !status.file) throw new Error("no update to download");
   const u = new URL(status.file);
-  const loopbackOrigin = feedIsLoopback();
-  if (!schemeOk(u, loopbackOrigin)) throw new Error("refusing a non-https download");
+  const loopbackOrigin = !!status.feedLoopback;   // what the CHECK saw — never the config read again
+  if (!fileAllowed(u, loopbackOrigin)) throw new Error("refusing a non-https download, or one that is not a minimaDesk release asset");
   // The hash is MANDATORY: the Windows .exe and Linux .AppImage are unsigned, so it is the only check they get.
   if (!/^[0-9a-f]{64}$/.test(status.sha256)) throw new Error("the feed carries no sha256 for this platform — refusing to download");
-  const buf = await get(status.file, { timeout: 15 * 60_000, loopbackOrigin, maxBytes: status.size > 0 ? status.size : DOWNLOAD_MAX_BYTES });
+  const buf = await get(status.file, { timeout: 15 * 60_000, loopbackOrigin, maxBytes: status.size > 0 ? Math.min(status.size, DOWNLOAD_MAX_BYTES) : DOWNLOAD_MAX_BYTES });
   const got = crypto.createHash("sha256").update(buf).digest("hex");
   if (got !== status.sha256) throw new Error("sha256 mismatch — the download does not match the feed; not saved");
   if (status.size > 0 && buf.length !== status.size) throw new Error("size mismatch — the download does not match the feed; not saved");

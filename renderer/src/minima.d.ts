@@ -68,6 +68,7 @@ export type StartupPatch = { basePort: number | string; dataFolder: string; para
 export type UpdateStatus = {
   feed: string; platform: string; running: string; checkedAt: number; available: boolean; version: string; notes: string; date: string;
   file: string; sha256: string; size: number; error: string; downloaded: string;
+  note?: string;   // why a newer published build is not offered (no sha256, not a minimaDesk release asset, …)
 };
 export type Ports = { base: number; rpc: number; mds: number; panel: number; kind: NodeKind; appVersion: string };
 export type RpcReply = { command?: string; status: boolean; pending?: boolean; response?: any; error?: string; cancelled?: boolean };

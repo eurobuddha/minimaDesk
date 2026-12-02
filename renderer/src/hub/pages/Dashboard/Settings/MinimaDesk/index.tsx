@@ -58,6 +58,7 @@ export function MinimaDesk({ display, dismiss }: Props) {
   };
   const updLine = !upd ? 'Checking…'
     : upd.error ? `Could not check for updates (${upd.error}). Running ${upd.running}.`
+    : upd.note ? `${upd.note} Running ${upd.running}.`
     : upd.available ? `minimaDesk ${upd.version} is available${upd.date ? ' (' + upd.date + ')' : ''} — you run ${upd.running}.${upd.notes ? ' ' + upd.notes : ''}`
     : `You run ${upd.running}${upd.version ? ' — the newest published build is ' + upd.version : ''}.`;
   const [mode, setMode] = useState<'carry' | 'fresh'>('carry');

@@ -158,6 +158,52 @@ test('a self-hosted LOOPBACK feed still works end to end with a loopback file', 
   } finally { restore(); }
 });
 
+test('0.7.100: switching the config to a loopback feed AFTER an https check does not open loopback to the download', async () => {
+  // reviewer's repro on 0.7.99: check() on the https feed, config.updateFeed -> http://127.0.0.1:8080/…, Download ->
+  // the asset 302s to the node's RPC. download() must use the origin the CHECK saw, not re-read the config.
+  const seen = stubGet({ [FEED]: { body: feed(goodRow()) }, [ASSET]: { status: 302, headers: { location: NODE_RPC } }, [NODE_RPC]: { body: PAYLOAD } });
+  try {
+    assert.strictEqual((await updater.check()).available, true);
+    useFeed('http://127.0.0.1:8080/minimadesk.json');
+    await assert.rejects(() => updater.download(), /non-https/);
+    assert.ok(!seen.includes(NODE_RPC), 'the loopback URL was never requested');
+  } finally { restore(); }
+});
+
+test('0.7.100: with an https feed the file must be a minimaDesk GitHub release asset', async () => {
+  const ELSEWHERE = 'https://cdn.example/eurobuddha/minimaDesk/releases/download/v9.9.9/minimaDesk-9.9.9-arm64-notarized.dmg';
+  const seen = stubGet({ [FEED]: { body: feed({ file: ELSEWHERE, sha256: GOOD_SHA, size: PAYLOAD.length }) }, [ELSEWHERE]: { body: PAYLOAD } });
+  try {
+    const s = await updater.check();
+    assert.strictEqual(s.available, false);
+    assert.match(s.note, /not a minimaDesk GitHub release asset/);
+    await assert.rejects(() => updater.download(), /no update to download/);
+    assert.ok(!seen.includes(ELSEWHERE));
+  } finally { restore(); }
+});
+
+test('0.7.100: a newer row that is held back says why (status.note), an offered one says nothing', async () => {
+  const cases = [
+    [{ file: ASSET, size: 1 }, /no sha256/],
+    [{ file: 'http://127.0.0.1:20005/minimaDesk-9.9.9-arm64.dmg', sha256: GOOD_SHA, size: 1 }, /not a minimaDesk GitHub release asset/],
+    [{ file: ASSET.replace('minimaDesk-9.9.9', 'minimaCore-9.9.9'), sha256: GOOD_SHA, size: 1 }, /not a minimaDesk installer/],
+    [{ sha256: GOOD_SHA, size: 1 }, /lists no file/],
+    [{ file: ASSET, sha256: GOOD_SHA, size: 2 * 1024 * 1024 * 1024 }, /over 1 GB/],
+  ];
+  for (const [row, why] of cases) {
+    stubGet({ [FEED]: { body: feed(row) } });
+    try {
+      const s = await updater.check();
+      assert.strictEqual(s.available, false, String(why));
+      assert.strictEqual(s.error, '');
+      assert.match(s.note, /^minimaDesk 9\.9\.9 is published but not offered: /);
+      assert.match(s.note, why);
+    } finally { restore(); }
+  }
+  stubGet({ [FEED]: { body: feed(goodRow()) } });
+  try { const s = await updater.check(); assert.strictEqual(s.available, true); assert.strictEqual(s.note, ''); } finally { restore(); }
+});
+
 // ---- own installer, hash, size, caps --------------------------------------
 
 test("a row naming another app's installer is not offered", async () => {
@@ -165,7 +211,8 @@ test("a row naming another app's installer is not offered", async () => {
   try {
     const s = await updater.check();
     assert.strictEqual(s.available, false);
-    assert.match(s.error, /another app's installer/);
+    assert.match(s.note, /not a minimaDesk installer/);
+    assert.strictEqual(s.file, '', 'the other app\'s file is cleared');
   } finally { restore(); }
 });
 
