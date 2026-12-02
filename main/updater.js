@@ -7,9 +7,16 @@
  *   { "app": "minimaDesk", "version": "0.7.18", "date": "…", "notes": "…",
  *     "platforms": { "mac-arm64": { "file": "https://github.com/eurobuddha/minimaDesk/releases/download/v0.7.18/minimaDesk-0.7.18-arm64.dmg", "sha256": "…", "size": 154786107 }, "win-x64": {…}, "linux-x64": {…} } }
  * check(): GET the feed (host-pinned, 20 s, never an error to the user), compare with app.getVersion().
- * download(): fetch the platform's file to ~/Downloads, verify sha256, reveal it. No silent install — the
+ * download(): fetch the platform's file to ~/Downloads, verify sha256 + size, reveal it. No silent install — the
  * user drags the signed DMG (or runs the installer) exactly as for a fresh install.
  * config.updateFeed overrides the URL for a self-hosted feed.
+ *
+ * TRANSPORT RULES (0.7.99, ported from minimaCore Desktop 0.20.38): https on EVERY hop (a redirect is re-checked).
+ * Plain http is allowed ONLY to loopback, and ONLY when the URL the updater was handed (the feed) is itself loopback
+ * http. Without that origin rule an https feed, or any https hop of it, could 302 the AUTOMATIC background check to
+ * http://127.0.0.1:<a local node's RPC port>/<command> — a GET the node would run, with no user action. minimaDesk
+ * runs a node on this machine. The sha256 is MANDATORY, the file must be THIS app's installer, and every body is
+ * capped (feed 1 MB; download the feed's size, 1 GB if absent) — the transfer is aborted when the cap is passed.
  */
 const { app, shell } = require("electron");
 const https = require("https");
@@ -21,6 +28,11 @@ const config = require("./config");
 
 const DEFAULT_FEED = "https://eurobuddha.com/pandaapps/minimadesk.json";
 const CHECK_EVERY_MS = 6 * 3600_000;
+const FEED_MAX_BYTES = 1024 * 1024;
+const DOWNLOAD_MAX_BYTES = 1024 * 1024 * 1024;
+// This app's release asset names: minimaDesk-<ver>-arm64-notarized.dmg, minimaDesk-<ver>.AppImage,
+// minimaDesk.Setup.<ver>.exe (GitHub turns the NSIS name's spaces into dots).
+const OWN_INSTALLER = /^minimaDesk(-|\.Setup\.)/;
 
 let status = { checkedAt: 0, available: false, version: "", notes: "", date: "", file: "", sha256: "", size: 0, error: "", downloaded: "" };
 let timer = null;
@@ -39,16 +51,37 @@ function cmpVersion(a, b) {
   }
   return 0;
 }
-function get(url, { timeout = 20000, maxRedirects = 5 } = {}) {
+function isLoopbackHttp(u) { return u.protocol === "http:" && (u.hostname === "127.0.0.1" || u.hostname === "localhost"); }
+/** https always; plain http ONLY to loopback, and only when the chain STARTED at a loopback feed. */
+function schemeOk(u, loopbackOrigin) { return u.protocol === "https:" || (!!loopbackOrigin && isLoopbackHttp(u)); }
+function feedIsLoopback() { try { return isLoopbackHttp(new URL(feedUrl())); } catch (e) { return false; } }
+
+function get(url, { timeout = 20000, maxRedirects = 5, loopbackOrigin, maxBytes = 0 } = {}) {
   return new Promise((resolve, reject) => {
-    const u = new URL(url);
+    let u;
+    try { u = new URL(url); } catch (e) { reject(new Error("bad update URL")); return; }
+    if (loopbackOrigin === undefined) loopbackOrigin = isLoopbackHttp(u);   // decided ONCE, by the URL we were handed
+    // Every hop gets the same check (a redirect is a new URL), carrying the origin flag: no hop may downgrade to http,
+    // and no https chain may land on a loopback http URL.
+    if (!schemeOk(u, loopbackOrigin)) { reject(new Error("refusing a non-https update URL: " + u.protocol + "//" + u.hostname)); return; }
     const mod = u.protocol === "http:" ? http : https;
     const req = mod.get(u, { headers: { "User-Agent": "minimaDesk/" + app.getVersion(), Accept: "*/*" }, timeout }, res => {
       if (res.statusCode >= 300 && res.statusCode < 400 && res.headers.location && maxRedirects > 0) {
-        res.resume(); return get(new URL(res.headers.location, url).toString(), { timeout, maxRedirects: maxRedirects - 1 }).then(resolve, reject);
+        res.resume();
+        let next;
+        try { next = new URL(res.headers.location, url).toString(); } catch (e) { reject(new Error("bad redirect from the update host")); return; }
+        get(next, { timeout, maxRedirects: maxRedirects - 1, loopbackOrigin, maxBytes }).then(resolve, reject);
+        return;
       }
-      if (res.statusCode !== 200) { res.resume(); return reject(new Error("HTTP " + res.statusCode)); }
-      const chunks = []; res.on("data", c => chunks.push(c)); res.on("end", () => resolve(Buffer.concat(chunks)));
+      if (res.statusCode !== 200) { res.resume(); reject(new Error("HTTP " + res.statusCode)); return; }
+      const chunks = []; let got = 0;
+      res.on("data", c => {
+        got += c.length;
+        if (maxBytes > 0 && got > maxBytes) { req.destroy(new Error("larger than the feed says - refused")); return; }
+        chunks.push(c);
+      });
+      res.on("end", () => resolve(Buffer.concat(chunks)));
+      res.on("error", reject);
     });
     req.on("timeout", () => req.destroy(new Error("timeout")));
     req.on("error", reject);
@@ -60,11 +93,23 @@ async function check() {
   try {
     const url = feedUrl();
     const u = new URL(url);
-    if (u.protocol !== "https:" && !(u.protocol === "http:" && (u.hostname === "127.0.0.1" || u.hostname === "localhost"))) throw new Error("the update feed must be https");
-    const body = JSON.parse((await get(url)).toString("utf8"));
+    const loopbackOrigin = isLoopbackHttp(u);
+    if (!schemeOk(u, loopbackOrigin)) throw new Error("the update feed must be https");
+    const body = JSON.parse((await get(url, { maxBytes: FEED_MAX_BYTES })).toString("utf8"));
     const p = (body.platforms || {})[platformKey()] || {};
     const newer = cmpVersion(body.version, app.getVersion()) > 0;
-    status = { checkedAt: Date.now(), available: newer && !!p.file, version: String(body.version || ""), notes: String(body.notes || ""), date: String(body.date || ""),
+    // Every condition the download enforces is enforced HERE too: an update download() would refuse is not an
+    // available update, and must not light the Update pill.
+    const hashed = /^[0-9a-f]{64}$/.test(String(p.sha256 || "").toLowerCase());
+    let fileUrl = null;
+    try { fileUrl = p.file ? new URL(String(p.file)) : null; } catch (e) { fileUrl = null; }
+    const own = !!fileUrl && OWN_INSTALLER.test(path.basename(fileUrl.pathname));
+    if (p.file && !own) {   // cleared, not kept: a stale "available" from an earlier read must not survive this
+      status = Object.assign({}, status, { checkedAt: Date.now(), available: false, file: "", sha256: "", size: 0, error: "the update feed names another app's installer: " + String(p.file) });
+      return status;
+    }
+    const fileOk = !!fileUrl && schemeOk(fileUrl, loopbackOrigin);
+    status = { checkedAt: Date.now(), available: newer && hashed && own && fileOk, version: String(body.version || ""), notes: String(body.notes || ""), date: String(body.date || ""),
                file: String(p.file || ""), sha256: String(p.sha256 || "").toLowerCase(), size: Number(p.size || 0), error: "", downloaded: status.downloaded && status.version === body.version ? status.downloaded : "" };
   } catch (e) {
     status = Object.assign({}, status, { checkedAt: Date.now(), error: (e && e.message) || String(e) });
@@ -72,16 +117,18 @@ async function check() {
   return status;
 }
 
-/** Download the platform file to ~/Downloads, verify sha256, reveal it. Returns the path. */
+/** Download the platform file to ~/Downloads, verify sha256 + size, reveal it. Returns the path. */
 async function download() {
   if (!status.available || !status.file) throw new Error("no update to download");
   const u = new URL(status.file);
-  if (u.protocol !== "https:" && !(u.protocol === "http:" && (u.hostname === "127.0.0.1" || u.hostname === "localhost"))) throw new Error("refusing a non-https download");
-  const buf = await get(status.file, { timeout: 15 * 60_000 });
-  if (status.sha256) {
-    const got = crypto.createHash("sha256").update(buf).digest("hex");
-    if (got !== status.sha256) throw new Error("sha256 mismatch — the download does not match the feed; not saved");
-  }
+  const loopbackOrigin = feedIsLoopback();
+  if (!schemeOk(u, loopbackOrigin)) throw new Error("refusing a non-https download");
+  // The hash is MANDATORY: the Windows .exe and Linux .AppImage are unsigned, so it is the only check they get.
+  if (!/^[0-9a-f]{64}$/.test(status.sha256)) throw new Error("the feed carries no sha256 for this platform — refusing to download");
+  const buf = await get(status.file, { timeout: 15 * 60_000, loopbackOrigin, maxBytes: status.size > 0 ? status.size : DOWNLOAD_MAX_BYTES });
+  const got = crypto.createHash("sha256").update(buf).digest("hex");
+  if (got !== status.sha256) throw new Error("sha256 mismatch — the download does not match the feed; not saved");
+  if (status.size > 0 && buf.length !== status.size) throw new Error("size mismatch — the download does not match the feed; not saved");
   const dir = app.getPath("downloads");
   fs.mkdirSync(dir, { recursive: true });
   const name = path.basename(u.pathname) || ("minimaDesk-" + status.version);
